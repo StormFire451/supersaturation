@@ -1,0 +1,29 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+issueTrackerURL = "https://github.com/ArcAios26/supersaturation/issues"
+license = "MIT"
+
+[[mods]]
+modId = "supersaturation"
+version = "${mod_version}"
+displayName = "Super Saturation"
+authors = "ArcAios26"
+displayURL = "https://www.curseforge.com/minecraft/mc-mods/super-saturation"
+description = '''
+Provides for saturation above the hard cap of 20.
+Perfect for all those times you waste saturation when eating, especially when using food mods like Harvestcraft.
+'''
+
+[[dependencies.supersaturation]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.supersaturation]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.22)"
+ordering = "NONE"
+side = "BOTH"

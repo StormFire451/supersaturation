@@ -1,30 +1,28 @@
 package arcaios26.supersaturation;
 
-
-import arcaios26.supersaturation.setup.ClientSetup;
+import arcaios26.supersaturation.data.SuperSatEventHandler;
+import arcaios26.supersaturation.network.SuperSatNetwork;
 import arcaios26.supersaturation.setup.Config;
-import arcaios26.supersaturation.setup.ModSetup;
 import arcaios26.supersaturation.setup.Registration;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import com.mojang.logging.LogUtils;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
+import net.neoforged.neoforge.common.NeoForge;
+import org.slf4j.Logger;
 
 @Mod(SuperSaturation.MODID)
 public class SuperSaturation {
     public static final String MODID = "supersaturation";
-    public static final Logger LOGGER = LogManager.getLogger();
+    public static final Logger LOGGER = LogUtils.getLogger();
 
-    public SuperSaturation() {
-        //ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Config.CLIENT_CONFIG);
-        ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, Config.SERVER_CONFIG);
+    public SuperSaturation(IEventBus modBus, ModContainer container) {
+        container.registerConfig(ModConfig.Type.SERVER, Config.SERVER_SPEC);
 
-        Registration.init();
+        Registration.init(modBus);
+        modBus.addListener(SuperSatNetwork::register);
 
-        // Register the setup method for modloading
-        FMLJavaModLoadingContext.get().getModEventBus().addListener(ModSetup::init);
-        FMLJavaModLoadingContext.get().getModEventBus().addListener(ClientSetup::init);
+        NeoForge.EVENT_BUS.register(SuperSatEventHandler.class);
     }
 }

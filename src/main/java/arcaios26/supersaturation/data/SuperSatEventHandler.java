@@ -1,191 +1,112 @@
 package arcaios26.supersaturation.data;
 
-import arcaios26.supersaturation.SuperSaturation;
 import arcaios26.supersaturation.setup.Config;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodData;
 import net.minecraft.world.food.FoodProperties;
-import net.minecraftforge.event.AttachCapabilitiesEvent;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
-import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
-
-import java.lang.reflect.Field;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
 public class SuperSatEventHandler {
-    private static final Map<UUID, Float> lastSaturationLevels = new HashMap<UUID, Float>();
-    private static final Map<UUID, Integer> lastHungerLevels = new HashMap<UUID, Integer>();
+    private static final float EPSILON = 0.0001f;
 
-    public static Field saturationLevel = null;
-    public static Field hungerLevel = null;
-
-    public static void onAttachCapabilitiesEvent(AttachCapabilitiesEvent<Entity> event) {
-        if (event.getObject() instanceof Player) {
-            SuperSatProvider provider = new SuperSatProvider();
-            event.addCapability(new ResourceLocation(SuperSaturation.MODID, "saturation"), provider);
-            event.addListener(provider::invalidate);
-        }
-    }
-
-    public static void onStart(LivingEntityUseItemEvent.Start event) {
-        if (event.isCanceled() || !(event.getEntity() instanceof Player)) return;
-
-        Player player = (Player) event.getEntity();
-        if (!player.level().isClientSide) {
-            if (lastSaturationLevels.containsKey(player.getUUID()))
-                lastSaturationLevels.replace(player.getUUID(), player.getFoodData().getSaturationLevel());
-            else
-                lastSaturationLevels.put(player.getUUID(), player.getFoodData().getSaturationLevel());
-
-            if (lastHungerLevels.containsKey(player.getUUID()))
-                lastHungerLevels.replace(player.getUUID(), player.getFoodData().getFoodLevel());
-            else
-                lastHungerLevels.put(player.getUUID(), player.getFoodData().getFoodLevel());
-        }
-    }
-
-    public static void onStop(LivingEntityUseItemEvent.Stop event) {
-        if (event.isCanceled() || !(event.getEntity() instanceof Player)) return;
-
-        Player player = (Player) event.getEntity();
-        if (!player.level().isClientSide) {
-            if (lastSaturationLevels.containsKey(player.getUUID()))
-                lastSaturationLevels.remove(player.getUUID());
-
-            if (lastHungerLevels.containsKey(player.getUUID()))
-                lastHungerLevels.remove(player.getUUID());
-        }
-    }
-
+    /**
+     * Fires after vanilla has already applied the food (FoodData.eat runs inside finishUsingItem).
+     * We compare against the snapshot taken at the end of the previous player tick to see how much
+     * vanilla actually added, and anything the food offered beyond that is overflow.
+     */
+    @SubscribeEvent
     public static void onFinish(LivingEntityUseItemEvent.Finish event) {
-        if (event.isCanceled() || !event.getItem().getItem().isEdible() || !(event.getEntity() instanceof Player))
-            return;
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
 
-        FoodProperties food = event.getItem().getItem().getFoodProperties();
-        Player player = (Player) event.getEntity();
-        if (!player.level().isClientSide) {
+        ItemStack stack = event.getItem();
+        FoodProperties food = stack.getFoodProperties(player);
+        if (food == null) return;
 
-            player.getCapability(CapabilitySuperSat.SUPER_SAT, null).ifPresent(sat -> {
-                if ((sat.getSat() <= 0.0001 || Config.CANGAIN.get()) && lastSaturationLevels.containsKey(player.getUUID())) {
-                    float foodSat = 2 * (food.getNutrition() * food.getSaturationModifier());
-                    float addedSat = Math.min(20 - lastSaturationLevels.get(player.getUUID()), foodSat);
-                    int addedHunger = Math.min(20 - lastHungerLevels.get(player.getUUID()), food.getNutrition());
+        SuperSat sat = SuperSat.get(player);
+        if (!sat.hasSnapshot()) return;
 
-                    if (sat.getSat() < 0) sat.setSat(0);
-                    if (sat.getHunger() < 0) sat.setHunger(0);
+        if (sat.getSat() < 0) sat.setSat(0);
+        if (sat.getHunger() < 0) sat.setHunger(0);
+        if (sat.getSat() > EPSILON && !Config.CANGAIN.get()) return;
 
-                    if (Config.HUNGEROVERFLOW.get()) {
-                        if (Config.HUNGERTOSAT.get()) {
-                            if (lastSaturationLevels.get(player.getUUID()) + addedSat == 20)
-                                foodSat = foodSat + (food.getNutrition() - addedHunger);
-                            else {
-                                float needed = 20 - (lastSaturationLevels.get(player.getUUID()) + addedSat);
-                                float toAdd = Math.min(needed, (food.getNutrition() - addedHunger));
-                                if (saturationLevel == null) {
-                                    getSatField();
-                                }
-                                try {
-                                    saturationLevel.set(player.getFoodData(), player.getFoodData().getSaturationLevel() + toAdd);
-                                } catch (IllegalArgumentException e) {
-                                    e.printStackTrace();
-                                } catch (IllegalAccessException e) {
-                                    e.printStackTrace();
-                                }
+        FoodData fd = player.getFoodData();
+        int newFood = fd.getFoodLevel();
+        float newSat = fd.getSaturationLevel();
 
-                                foodSat = foodSat + (food.getNutrition() - addedHunger - toAdd);
-                            }
-                        } else
-                            sat.setHunger(food.getNutrition() - addedHunger);
-                    }
+        int nutrition = food.nutrition();
+        // Since 1.20.5 FoodProperties.saturation() is the final saturation amount
+        // (nutrition * modifier * 2 is already baked in), NOT the old modifier.
+        float foodSat = food.saturation();
 
-                    if (Config.CANGAIN.get())
-                        sat.setSat(sat.getSat() + (foodSat - addedSat));
-                    else
-                        sat.setSat(foodSat - addedSat);
+        int gainedHunger = Math.max(0, newFood - sat.getSnapshotFood());
+        float gainedSat = Math.max(0.0f, newSat - sat.getSnapshotSat());
 
-                }
-                if (lastSaturationLevels.containsKey(player.getUUID()))
-                    lastSaturationLevels.remove(player.getUUID());
+        // Vanilla caps hunger at 20 and saturation at the (new) food level. Overflow only exists if a cap was hit;
+        // this also stops "free" saturation from modded foods whose finishUsingItem doesn't actually feed the player.
+        int overHunger = newFood >= 20 ? Math.max(0, nutrition - gainedHunger) : 0;
+        float overSat = newSat >= newFood - EPSILON ? Math.max(0.0f, foodSat - gainedSat) : 0.0f;
 
-                SuperSaturation.LOGGER.info("saturation: " + sat.getSat());
-                SuperSaturation.LOGGER.info("hunger: " + sat.getHunger());
-            });
+        if (Config.HUNGEROVERFLOW.get() && overHunger > 0) {
+            if (Config.HUNGERTOSAT.get()) {
+                // top up real saturation first, the rest goes into overflow saturation
+                float room = Math.max(0.0f, newFood - newSat);
+                float toAdd = Math.min(room, overHunger);
+                fd.setSaturation(newSat + toAdd);
+                overSat += overHunger - toAdd;
+            } else {
+                sat.setHunger(sat.getHunger() + overHunger);
+            }
         }
+
+        if (overSat > 0.0f)
+            sat.setSat(sat.getSat() + overSat);
     }
 
-    public static void onPlayerTickEvent(TickEvent.PlayerTickEvent event) {
-        if (event.isCanceled()) return;
+    @SubscribeEvent
+    public static void onPlayerTick(PlayerTickEvent.Post event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
 
-        Player player = event.player;
-        if (!player.level().isClientSide) {
-            FoodData pf = player.getFoodData();
-            float curSat = pf.getSaturationLevel();
-            float needed = 20.0f - curSat;
-            if (needed > 0.0)
-                player.getCapability(CapabilitySuperSat.SUPER_SAT, null).ifPresent(sat -> {
-                    if (sat.getSat() > 0.0f) {
-                        float toAdd = Math.min(needed, sat.getSat());
-                        if (saturationLevel == null) {
-                            getSatField();
-                        }
-                        try {
-                            saturationLevel.set(pf, curSat + toAdd);
-                        } catch (IllegalArgumentException e) {
-                            e.printStackTrace();
-                        } catch (IllegalAccessException e) {
-                            e.printStackTrace();
-                        }
+        FoodData pf = player.getFoodData();
+        SuperSat sat = SuperSat.get(player);
 
-                        sat.setSat(sat.getSat() - toAdd);
-                    }
-                });
-
-            int curHunger = pf.getFoodLevel();
-            int neededHunger = 20 - curHunger;
-            if (neededHunger > 0)
-                player.getCapability(CapabilitySuperSat.SUPER_SAT, null).ifPresent(sat -> {
-                    int toAdd = Math.min(neededHunger, sat.getHunger());
-                    if (hungerLevel == null) {
-                        getFoodField();
-                    }
-                    try {
-                        hungerLevel.set(pf, curHunger + toAdd);
-                    } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-                    } catch (IllegalAccessException e) {
-                        e.printStackTrace();
-                    }
-
-                    sat.setHunger(sat.getHunger() - toAdd);
-
-                });
-            player.getCapability(CapabilitySuperSat.SUPER_SAT, null).ifPresent(cap -> cap.sync((ServerPlayer) player));
+        // hunger first, so saturation can then fill up to the new food level
+        int curHunger = pf.getFoodLevel();
+        int neededHunger = 20 - curHunger;
+        if (neededHunger > 0 && sat.getHunger() > 0) {
+            int toAdd = Math.min(neededHunger, sat.getHunger());
+            pf.setFoodLevel(curHunger + toAdd);
+            sat.setHunger(sat.getHunger() - toAdd);
         }
+
+        // vanilla never lets saturation exceed the food level, keep that invariant
+        float curSat = pf.getSaturationLevel();
+        float needed = pf.getFoodLevel() - curSat;
+        if (needed > 0.0f && sat.getSat() > 0.0f) {
+            float toAdd = Math.min(needed, sat.getSat());
+            pf.setSaturation(curSat + toAdd);
+            sat.setSat(sat.getSat() - toAdd);
+            if (sat.getSat() < EPSILON) sat.setSat(0.0f);
+        }
+
+        sat.snapshot(pf.getFoodLevel(), pf.getSaturationLevel());
+        sat.sync(player);
     }
 
-    private static void getSatField() {
-        try {
-            saturationLevel = ObfuscationReflectionHelper.findField(FoodData.class, "f_38697_");
-        } catch (java.lang.NoSuchMethodError e) {
-            saturationLevel = ObfuscationReflectionHelper.findField(FoodData.class, "saturationLevel");
-        } catch (java.lang.NoSuchFieldError e) {
-            saturationLevel = ObfuscationReflectionHelper.findField(FoodData.class, "saturationLevel");
-        }
+    // The client recreates its player entity on dimension change / respawn, losing the synced value.
+    @SubscribeEvent
+    public static void onChangeDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof Player player && !player.level().isClientSide)
+            SuperSat.get(player).forceSync();
     }
 
-    private static void getFoodField() {
-        try {
-            hungerLevel = ObfuscationReflectionHelper.findField(FoodData.class, "f_38696_");
-        } catch (java.lang.NoSuchMethodError e) {
-            hungerLevel = ObfuscationReflectionHelper.findField(FoodData.class, "foodLevel");
-        } catch (java.lang.NoSuchFieldError e) {
-            hungerLevel = ObfuscationReflectionHelper.findField(FoodData.class, "foodLevel");
-        }
+    @SubscribeEvent
+    public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof Player player && !player.level().isClientSide)
+            SuperSat.get(player).forceSync();
     }
 }
